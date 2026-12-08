@@ -1,0 +1,1 @@
+# CloudGameShareK8SManifests
