@@ -1,0 +1,16 @@
+spec:
+  template:
+    spec:
+      containers:
+        - name: nvidia-device-plugin-ctr
+          env:
+            - name: CONFIG_FILE
+              value: /etc/nvidia-device-plugin/config.yaml
+          volumeMounts:
+            - name: time-slicing-config
+              mountPath: /etc/nvidia-device-plugin
+              readOnly: true
+      volumes:
+        - name: time-slicing-config
+          configMap:
+            name: time-slicing-config

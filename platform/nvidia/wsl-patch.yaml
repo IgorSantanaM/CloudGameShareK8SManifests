@@ -1,0 +1,17 @@
+spec:
+  template:
+    spec:
+      containers:
+        - name: nvidia-device-plugin-ctr
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /lib/distroless:/usr/lib/wsl/lib
+          volumeMounts:
+            - name: wsl-dxcore
+              mountPath: /usr/lib/wsl/lib/libdxcore.so
+              readOnly: true
+      volumes:
+        - name: wsl-dxcore
+          hostPath:
+            path: /usr/lib/x86_64-linux-gnu/libdxcore.so
+            type: File

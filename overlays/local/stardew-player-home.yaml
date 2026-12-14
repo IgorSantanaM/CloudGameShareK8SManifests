@@ -1,0 +1,38 @@
+# Local Steam home for compose-player and catalog game eb6c573d-3f9c-4600-b25a-4a145c9a3f5a.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: cloudgameshare-local-stardew-home
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: standard
+  hostPath:
+    path: /var/lib/cloudgameshare/player-homes/c27f6dcbfdd48efa03bcb3db02a9756776fc44d56dcf89a1d7ec57d2e7d7778c
+    type: DirectoryOrCreate
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [cloudgameshare-gpu]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: player-c27f6dcbfdd48efa03bcb3db02a9756776fc44d56dcf89a1d7ec57d2
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: cloudgameshare-session
+  annotations:
+    cloudgameshare.io/player-game-storage: c27f6dcbfdd48efa03bcb3db02a9756776fc44d56dcf89a1d7ec57d2e7d7778c
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  volumeName: cloudgameshare-local-stardew-home
+  resources:
+    requests:
+      storage: 20Gi
