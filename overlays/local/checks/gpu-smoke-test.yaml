@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cloudgameshare-gpu-check
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: first-slot
+      image: nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0
+      env:
+        - name: LD_LIBRARY_PATH
+          value: /usr/lib/wsl/lib:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+      volumeMounts:
+        - name: wsl-dxcore
+          mountPath: /usr/lib/wsl/lib/libdxcore.so
+          readOnly: true
+      resources:
+        limits:
+          nvidia.com/gpu.shared: 1
+    - name: second-slot
+      image: nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0
+      env:
+        - name: LD_LIBRARY_PATH
+          value: /usr/lib/wsl/lib:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+      volumeMounts:
+        - name: wsl-dxcore
+          mountPath: /usr/lib/wsl/lib/libdxcore.so
+          readOnly: true
+      resources:
+        limits:
+          nvidia.com/gpu.shared: 1
+  volumes:
+    - name: wsl-dxcore
+      hostPath:
+        path: /usr/lib/x86_64-linux-gnu/libdxcore.so
+        type: File

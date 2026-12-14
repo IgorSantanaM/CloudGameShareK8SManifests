@@ -2,6 +2,6 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - block-node-ports-template.yaml
-  - block-privileged-container.yaml
+  - block-privileged-container-template.yaml
   - nodeport-constraint.yaml
-  - privileged-container-constraint.yaml
+  - privileged-constainer-constraint.yaml

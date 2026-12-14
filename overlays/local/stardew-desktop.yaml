@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: cloudgameshare-local-stardew
+  namespace: default
+spec:
+  type: ClusterIP
+  publishNotReadyAddresses: true
+  selector:
+    cloudgameshare.io/player-home: player-c27f6dcbfdd48efa03bcb3db02a9756776fc44d56dcf89a1d7ec57d2
+  ports:
+    - name: desktop
+      port: 8080
+      targetPort: selkies
+    - name: readiness
+      port: 8081
+      targetPort: readiness
