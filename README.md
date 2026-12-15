@@ -1,148 +1,138 @@
-# CloudGameShare
+# CloudGameShare Kubernetes infrastructure
 
-CloudGameShare lets a player pick a Steam game in a web browser and connect to a GPU-accelerated desktop running in Kubernetes. Each session gets a dedicated Pod and hostname. NVIDIA time-slicing lets several Pods use one physical GPU.
+This repository prepares Kubernetes to run GPU-backed [CloudGameShare](https://github.com/IgorSantanaM/CloudGameShare) sessions. It contains the NVIDIA sharing configuration, provisioner permissions, storage manifests and local PowerShell helpers.
 
-**Status** · Local MVP under development  
-[Quick start](#quick-start) · [Play a game](#play-a-game) · [Tests](#tests) · [Kubernetes infrastructure](https://github.com/IgorSantanaM/CloudGameShareK8SManifests)
+**Supported local setup** · Windows with WSL, Minikube and Traefik  
+[Local setup](#local-setup) · [GPU verification](#gpu-verification) · [Troubleshooting](#troubleshooting) · [Detailed local guide](overlays/local/README.md)
 
-> The local stack uses a development identity (`compose-player`) and loopback endpoints. Keep it on a trusted development machine. Independent user authentication and concurrent gameplay performance need separate validation.
+> The local overlay prepares the cluster. Start the frontend and APIs from the [application repository](https://github.com/IgorSantanaM/CloudGameShare#play-a-game). The Argo CD application references `kustomize/overlays/dev`, which is still undefined.
 
-## How a session works
+## Resource ownership
 
 ```mermaid
 flowchart TD
-    UI["React frontend"] -->|Play or resume| API["Gaming Session API"]
-    API -->|gRPC launch details| C["Catalog API"]
-    C --> DB[(PostgreSQL)]
-    API --> M[(MongoDB)]
-    API -->|Provision and reconcile| K["Kubernetes"]
-    K --> P["Steam and Selkies Pod"]
-    K --> R["Session Ingress and Service"]
-    UI -->|Open connectionUrl when Ready| G["Traefik"]
-    G --> R --> P
-    P --> GPU["Shared NVIDIA GPU"]
-    P --> H["Persistent player home"]
+    O["Local Kustomize overlay"] --> N["NVIDIA sharing config"]
+    O --> V["Steam library and retained home"]
+    O --> A["Provisioner RBAC"]
+    S["Gaming Session API"] -->|Creates and reconciles| I["Session Ingress"]
+    S --> D["ClusterIP Service"]
+    S --> P["Game Pod"]
+    G["Traefik gateway"] --> I --> D --> P
+    P --> V
+    N -->|Device plugin advertises slots| GPU["Shared GPU"]
+    P -->|Requests one slot| GPU
 ```
 
-1. **Play** creates or resumes a session. The catalog supplies launch settings for the selected game.
-2. The provisioner creates a Pod, ClusterIP Service and Ingress. The Pod requests `nvidia.com/gpu.shared`.
-3. The runtime checks the game and streaming processes through `GET /ready` on port `8081`. The frontend polls session status and opens `connectionUrl` when the session is ready.
-4. HTTP and WebSocket traffic use the same hostname. When the session ends, the provisioner removes its routes and retains player data for the next launch.
+| Location | Responsibility |
+| --- | --- |
+| [platform/](platform/) | NVIDIA device plugin configuration, Argo CD, Gatekeeper, Istio and External Secrets |
+| [components/gaming-session/](components/gaming-session/) | Namespaced ServiceAccount, Role and RoleBinding |
+| [components/istio/](components/istio/) | Frontend VirtualService |
+| [overlays/local/](overlays/local/) | Minikube storage, local GPU settings, helper scripts and optional smoke check |
+| [kustomize/](kustomize/) | Placeholder for deployment overlays |
 
-## Quick start
+The application creates the Pod, Service and Ingress for each session and repairs missing routes. It removes routes on completion or failure. Keep these short-lived resources out of Git. Player storage survives session teardown.
 
-Use Git and Docker with Compose v2. Run commands from the application repository root. The examples use PowerShell.
+## Local setup
+
+### 1. Check prerequisites
+
+Use PowerShell with Git, Docker, Minikube and kubectl. Start with a GPU-enabled `cloudgameshare-gpu` profile, working NVIDIA support in WSL and the NVIDIA device plugin addon already installed. The commands below target that profile explicitly.
+
+Clone the repositories as siblings. Skip any checkout you already have.
 
 ```powershell
 git clone https://github.com/IgorSantanaM/CloudGameShare.git
-cd CloudGameShare
-docker compose -f docker-compose.yml up -d --build --wait
-docker compose -f docker-compose.yml ps
+git clone https://github.com/IgorSantanaM/CloudGameShareK8SManifests.git
+cd CloudGameShareK8SManifests
+minikube -p cloudgameshare-gpu status
+kubectl --context cloudgameshare-gpu get nodes
+kubectl --context cloudgameshare-gpu -n kube-system get daemonset nvidia-device-plugin-daemonset
 ```
 
-Open [the frontend](http://localhost:3000). This starts the application and its data services with **game provisioning disabled**. You can inspect the UI and APIs without a GPU. To launch a session, continue below.
+Confirm that the node is Ready and the DaemonSet exists. The mount helper expects a Steam library at `D:\SteamLibrary`. The application also needs a self-contained kubeconfig, a runtime image available to Minikube and a desktop password Secret. See the [local guide](overlays/local/README.md) for the expected paths and names.
 
-| Local service | Default address | Port setting |
-| --- | --- | --- |
-| React frontend | http://localhost:3000 | `FRONTEND_PORT` |
-| Catalog API | http://localhost:5001 | `CATALOG_PORT` |
-| Gaming Session API | http://localhost:5003 | `GAMING_SESSION_PORT` |
+### 2. Configure GPU sharing and ingress
 
-## Play a game
-
-### 1. Prepare the cluster
-
-Clone [CloudGameShareK8SManifests](https://github.com/IgorSantanaM/CloudGameShareK8SManifests) beside this repository. Follow its [local setup guide](https://github.com/IgorSantanaM/CloudGameShareK8SManifests/blob/main/overlays/local/README.md) through the cluster and helper steps. Keep the Steam library mount and Traefik gateway running.
-
-### 2. Build the runtime
-
-From this repository, build the AMD64 Linux image and load it into the local Minikube profile. Skip this step if the configured image is already available on the node.
+Run from this repository's root. Use the WSL patch only for the documented WSL setup.
 
 ```powershell
-docker build -t cloudgameshare/steam-selkies:dev ./runtime/steam-selkies
-minikube -p cloudgameshare-gpu image load cloudgameshare/steam-selkies:dev
+kubectl --context cloudgameshare-gpu apply -k overlays/local
+kubectl --context cloudgameshare-gpu patch daemonset nvidia-device-plugin-daemonset -n kube-system --type strategic --patch-file platform/nvidia/device-plugin-patch.yaml
+kubectl --context cloudgameshare-gpu patch daemonset nvidia-device-plugin-daemonset -n kube-system --type strategic --patch-file platform/nvidia/wsl-patch.yaml
+kubectl --context cloudgameshare-gpu rollout status daemonset/nvidia-device-plugin-daemonset -n kube-system
+kubectl --context cloudgameshare-gpu describe node cloudgameshare-gpu
+minikube -p cloudgameshare-gpu addons enable traefik
 ```
 
-### 3. Configure provisioning
+The overlay applies the ConfigMap. The [device plugin patch](platform/nvidia/device-plugin-patch.yaml) connects the addon-managed DaemonSet to that configuration. The [WSL patch](platform/nvidia/wsl-patch.yaml) adapts the workload for WSL. Passing the ConfigMap itself to `kubectl patch daemonset` causes a resource name mismatch.
 
-Copy the [local application settings](https://github.com/IgorSantanaM/CloudGameShareK8SManifests/blob/main/overlays/local/README.md#application-configuration) into your local `.env`. Check these values before starting Compose.
+| Configuration | Advertised slots per physical GPU |
+| --- | ---: |
+| [Platform default](platform/nvidia/) | 4 |
+| [Local override](overlays/local/nvidia/) | 2 |
 
-| Setting | Local value or requirement |
+For a single local GPU, expect `nvidia.com/gpu.shared: 2` under **Allocatable**. Time-slicing allows multiple workloads to request the same physical GPU. A slot carries no fixed VRAM quota, compute percentage or frame-rate guarantee.
+
+### 3. Start storage and routing helpers
+
+```powershell
+./overlays/local/scripts/Start-LocalSteamLibraryMount.ps1
+./overlays/local/scripts/Start-LocalSessionGateway.ps1
+```
+
+- The mount helper exposes the host library read-only at `/mnt/cloudgameshare-steam-library` on the node. Keep it running while games use the library.
+- The gateway forwards loopback port `18082` to Traefik. A single forward serves HTTP and WebSocket requests for all session hostnames.
+- For a different checkout location, pass `-ApplicationPath 'D:\path\to\CloudGameShare'` to each helper. Logs and PID files go into the application's `artifacts/local-provisioning/` directory.
+
+### 4. Check storage and start the application
+
+```powershell
+kubectl --context cloudgameshare-gpu -n default get pvc
+kubectl --context cloudgameshare-gpu -n default get secret cloudgameshare-local-selkies
+kubectl --context cloudgameshare-gpu get ingressclass
+```
+
+Check the library claim, desktop Secret and Traefik class before launching. The Secret must be supplied locally. Keep passwords, kubeconfigs and Steam login data out of version control.
+
+The shared library mounts at `/steam-library`. Each player/game pair has a writable home at `/home/ubuntu`. The retained 20 GiB development claim is tied to `compose-player` and a specific catalog game. See [Steam storage and credentials](overlays/local/README.md#steam-storage-and-credentials) before changing that mapping.
+
+Apply the [local environment settings](overlays/local/README.md#application-configuration) in the application checkout, then follow [Play a game](https://github.com/IgorSantanaM/CloudGameShare#play-a-game). A ready session should open at `http://<session-id>.sessions.localhost:18082/`.
+
+## GPU verification
+
+The optional [smoke test](overlays/local/checks/gpu-smoke-test.yaml) requests **both local slots**. End active GPU sessions first. Run these commands from the manifests repository.
+
+```powershell
+kubectl --context cloudgameshare-gpu apply -f overlays/local/checks/gpu-smoke-test.yaml
+kubectl --context cloudgameshare-gpu get pod cloudgameshare-gpu-check
+kubectl --context cloudgameshare-gpu logs cloudgameshare-gpu-check -c first-slot
+kubectl --context cloudgameshare-gpu logs cloudgameshare-gpu-check -c second-slot
+kubectl --context cloudgameshare-gpu delete -f overlays/local/checks/gpu-smoke-test.yaml
+```
+
+Wait for both containers to start before reading their logs. Check both outputs for GPU visibility and errors before deleting the test Pod. This checks device access. Use the [application tests](https://github.com/IgorSantanaM/CloudGameShare#tests) for routing and a real game session for streaming quality.
+
+## Troubleshooting
+
+Run these checks during a session. Replace `default` if you configured another game namespace.
+
+```powershell
+kubectl --context cloudgameshare-gpu -n default get pods,svc,ingress,pvc
+kubectl --context cloudgameshare-gpu -n default get events --sort-by=.metadata.creationTimestamp
+```
+
+| Symptom | What to inspect |
 | --- | --- |
-| `KUBE_CONTEXT` | `cloudgameshare-gpu` |
-| `KUBE_CONFIG_PATH` | Path to a self-contained kubeconfig accessible to Docker. Its API endpoint must be reachable from the API container. |
-| `GAME_RUNTIME_IMAGE` | `cloudgameshare/steam-selkies:dev` or the image loaded on the node |
-| `GAME_NAMESPACE` | Defaults to `default`. The Steam claim and desktop Secret must exist there. |
-| `SESSION_ROUTING_BASE_URL` | `http://sessions.localhost:18082` |
-| `SESSION_INGRESS_CLASS` | `traefik` |
-| `SELKIES_ENABLE_HTTPS` | `false` for local HTTP |
-| `SELKIES_PASSWORD_SECRET` | `cloudgameshare-local-selkies` |
+| No shared GPU resource | Check the DaemonSet rollout, ConfigMap key `config.yaml` and node allocatable resources. |
+| Session Pod stays Pending | Check scheduling events for exhausted GPU slots, unbound claims or another Pod using the same player home. |
+| ImagePullBackOff | Match `GAME_RUNTIME_IMAGE` to the image loaded into the Minikube profile. |
+| Steam login blocks readiness | Run `./overlays/local/scripts/Start-LocalSteamDesktop.ps1`. The optional forward exposes the desktop on port 18080 and readiness on 18081. |
+| Session hostname fails | Check the gateway helper, Traefik class, Ingress host and Service endpoints. Use the URL returned by the API. |
+| API receives Forbidden | Check which kubeconfig identity Compose uses and whether it has permissions in the game namespace. |
 
-Keep credentials out of Git. Use `artifacts/local-provisioning/` for the kubeconfig, desktop password, helper logs and PID files.
+## Deployment considerations
 
-### 4. Start and connect
+Compose mounts a local kubeconfig. For an in-cluster API, assign the `gaming-session-provisioner` ServiceAccount in the game namespace. Review the [Role and binding](components/gaming-session/) for Pod, PVC, Service and Ingress permissions.
 
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.provisioning.yml config --quiet
-docker compose -f docker-compose.yml -f docker-compose.provisioning.yml up -d --build --wait
-```
-
-Choose **Play** at [localhost:3000](http://localhost:3000). Expect a URL like `http://<session-id>.sessions.localhost:18082/`. Sign in to the desktop as `ubuntu` using the password in `artifacts/local-provisioning/steam-desktop.password`. Steam requires its own login. If Steam needs attention before readiness, use the [local desktop helper](https://github.com/IgorSantanaM/CloudGameShareK8SManifests/blob/main/overlays/local/README.md#steam-storage-and-credentials).
-
-## Repository map
-
-| Path | Purpose |
-| --- | --- |
-| [frontend/cloudgamesharefrontend](frontend/cloudgamesharefrontend/) | React, TypeScript and Vite client |
-| [src/Services](src/Services/) | .NET catalog and gaming session services |
-| [src/Contracts](src/Contracts/) | Shared service contracts |
-| [src/BuildingBlocks](src/BuildingBlocks/) | Shared backend components |
-| [runtime/steam-selkies](runtime/steam-selkies/) | Steam client installation, container entrypoint and readiness logic |
-| [tests/CloudGameShare.GamingSession.Tests](tests/CloudGameShare.GamingSession.Tests/) | Session, infrastructure and routing tests |
-| [docker-compose.yml](docker-compose.yml) | Application, PostgreSQL, MongoDB, Redis and RabbitMQ |
-| [docker-compose.provisioning.yml](docker-compose.provisioning.yml) | Kubernetes provisioning and session routing overrides |
-
-The runtime receives `GAMING_SESSION_ID`, `STEAM_APP_ID`, `GAME_RUNTIME` and optionally `PROTON_VERSION`. The shared library is mounted read-only at `/steam-library`. Each player and game pair has a writable home at `/home/ubuntu`.
-
-## Tests
-
-Run the session suite with the matching .NET SDK. To include the live routing check, start the cluster and gateway first.
-
-```powershell
-$env:SESSION_TEST_KUBE_CONTEXT = 'cloudgameshare-gpu'
-dotnet test tests/CloudGameShare.GamingSession.Tests
-Remove-Item Env:SESSION_TEST_KUBE_CONTEXT
-```
-
-The live check routes two lightweight HTTP/WebSocket backends in a temporary namespace. It exercises routing without starting Steam or consuming GPU slots.
-
-Run the infrastructure tests against Compose dependencies, or check the frontend with Node.js and npm.
-
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.tests.yml run --rm session-tests
-```
-
-```powershell
-Push-Location frontend/cloudgamesharefrontend
-npm ci
-npm run lint
-npm run build
-Pop-Location
-```
-
-For a gameplay check, launch a title, verify video and input, end the session and relaunch it. Confirm that the old route disappears and the player home persists. To evaluate GPU sharing, repeat with two distinct player homes and record frame rate and input latency for both sessions.
-
-## Troubleshooting and shutdown
-
-| Symptom | First check |
-| --- | --- |
-| Provisioning unavailable | Start Compose with both files. The base stack disables provisioning. |
-| Pod remains Pending | Inspect GPU requests, volume bindings and scheduling events in the [cluster guide](https://github.com/IgorSantanaM/CloudGameShareK8SManifests#troubleshooting). |
-| Game never becomes ready | Check Steam sign-in, the selected title's installation and runtime logs. |
-| Session URL fails | Verify the gateway on port 18082 and the session Ingress hostname. |
-
-End active sessions before stopping the API so the provisioner can clean up Kubernetes resources. For the GPU stack, run the following. For the base stack, omit the second `-f` argument and its filename.
-
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.provisioning.yml down
-```
+Before exposing sessions remotely, configure the public routing base URL, wildcard DNS, matching TLS Secret and ingress class. Review user authentication and session access controls before enabling public traffic. See [deployment routing](overlays/local/README.md#deployment-routing). Keep the Windows mounts and loopback helpers confined to local development.
